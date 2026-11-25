@@ -1,8 +1,8 @@
 # Kodi 14.2 with modern TLS — for iOS 5.1.1
 
-Stock Kodi 14.2 Helix (the last Kodi that runs on iOS 5) with **one file
-replaced**: `Frameworks/libcurl.4.dylib`, rebuilt as **libcurl 7.88.1 +
-OpenSSL 1.1.1w** for armv7 / iOS 5.1.1.
+Stock Kodi 14.2 Helix with **one file replaced**: `Frameworks/libcurl.4.dylib`, rebuilt as **libcurl 7.88.1 + OpenSSL 1.1.1w** for armv7 / iOS 5.1.1.
+
+(14.2 is not the newest Kodi that runs on iOS 5 — 16.1 Jarvis does too — but it's much lighter on the iPad 1's 256 MB of RAM, and 16.1's HTTPS is just as dead on iOS 5.)
 
 ## Why
 
