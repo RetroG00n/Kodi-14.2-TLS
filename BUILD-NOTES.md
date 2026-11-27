@@ -1,52 +1,48 @@
-# Kodi 14.2 « SSL moderne » — recette du .deb (fait le 2026-11-24)
+# Kodi 14.2 "Modern SSL" — .deb build recipe (built 2026-11-24)
 
-## Le problème
-Kodi 14.2 iOS embarque son HTTPS dans `/Applications/Kodi.app/Frameworks/libcurl.4.dylib` :
-**curl 7.21.6 + OpenSSL 0.9.8r (2011)**. OpenSSL 0.9.8 ne connaît pas TLS 1.2 →
-toute URL HTTPS moderne meurt en `CCurlFile::FillBuffer - Failed: SSL connect error(35)`.
-(Un problème de certificat donnerait l'erreur 60, pas 35.)
+## The problem
+Kodi 14.2 on iOS carries its HTTPS in `/Applications/Kodi.app/Frameworks/libcurl.4.dylib`:
+**curl 7.21.6 + OpenSSL 0.9.8r (2011)**. OpenSSL 0.9.8 has no TLS 1.2, so every modern
+HTTPS URL dies with `CCurlFile::FillBuffer - Failed: SSL connect error(35)`.
+(A certificate problem would give error 60, not 35.)
 
-## Le correctif
-Remplacer ce seul fichier par un **libcurl 7.88.1 + OpenSSL 1.1.1w** compilés pour
-armv7 / iOS 5.1.1, puis repaqueter le .deb officiel 14.2 (version bumpée 14.2-ssl2).
-Prouvé sur l'iPad de Jeremy le 2026-11-24 : Kodi démarre, DllLibCurl résout tout,
-Player.Open sur https://members.easynews.com → **HTTP 401** (handshake complet),
-Google → 403. Avant : erreur 35 systématique.
+## The fix
+Replace that single file with a **libcurl 7.88.1 + OpenSSL 1.1.1w** built for
+armv7 / iOS 5.1.1, then repackage the official 14.2 .deb (version bumped to 14.2-ssl2).
+Proven on a real iPad 1 on 2026-11-24: Kodi starts, DllLibCurl resolves everything,
+Player.Open on https://members.easynews.com → **HTTP 401** (full handshake),
+Google → 403. Before: error 35 every single time.
 
-## Recette (chaîne Theos : clang 11.1, SDK 9.3 patché, cible `-target armv7-apple-ios5.1.1`)
-⚠️ Pièges qui ont coûté du temps :
-- `-arch armv7` seul est IGNORÉ par ce clang (build x86_64 silencieux !). Il faut `-target armv7-apple-ios5.1.1`.
-- Le `ar` de la toolchain appelle `aarch64-apple-darwin14-ranlib` (absent) → symlink vers `ranlib` dans le bin de la toolchain.
-- Le `.tbd` libsystem_c du SDK 9.3 n'exporte pas `_strncmp` (il existe sur l'appareil — l'ancien libcurl l'importe) → `-Wl,-U,_strncmp` au lien.
-- OpenSSL : `./Configure linux-armv4 no-shared no-asm no-tests no-dso no-afalgeng` (afalg = Linux seulement, casse avec le SDK iOS).
-- curl : `./configure --host=arm-apple-darwin --with-ssl=<prefixe openssl> --with-zlib --without-librtmp --without-libssh2 --without-libidn2 --without-nghttp2 --without-libpsl --disable-ldap --disable-ldaps --disable-manual`, `PKG_CONFIG=/bin/false`.
+## Recipe (Theos toolchain: clang 11.1, patched SDK 9.3, target `-target armv7-apple-ios5.1.1`)
+⚠️ Pitfalls that cost real time:
+- `-arch armv7` alone is IGNORED by this clang (silent x86_64 build!). You must pass `-target armv7-apple-ios5.1.1`.
+- The toolchain's `ar` calls `aarch64-apple-darwin14-ranlib` (missing) → symlink it to `ranlib` in the toolchain's bin directory.
+- The SDK 9.3 libsystem_c `.tbd` does not export `_strncmp` (it exists on the device — the old libcurl imports it) → add `-Wl,-U,_strncmp` at link time.
+- OpenSSL: `./Configure linux-armv4 no-shared no-asm no-tests no-dso no-afalgeng` (afalg is Linux-only and breaks against the iOS SDK).
+- curl: `./configure --host=arm-apple-darwin --with-ssl=<openssl prefix> --with-zlib --without-librtmp --without-libssh2 --without-libidn2 --without-nghttp2 --without-libpsl --disable-ldap --disable-ldaps --disable-manual`, with `PKG_CONFIG=/bin/false`.
 
-## Le dylib final (lien manuel, pas libtool)
-Objets : `lib/.libs/libcurl_la-*.o` + `vauth/.libs/*.o` + `vtls/.libs/*.o` (les sous-librairies
-de commodité, sinon symboles Curl_auth_*/Curl_ssl_* manquants) + **`stub.o`** :
-- `__isOSVersionAtLeast(maj,min,patch)` → compare contre 5.1.1 (absent de libSystem iOS 5 ;
-  c'est lui qui garde `connectx` : __builtin_available(iOS 9) = faux → connect() normal).
-- `CRYPTO_set_id_callback` / `CRYPTO_set_locking_callback` → no-op. **Critique** : le DllLoader
-  de Kodi les résout depuis libcurl (OpenSSL y vivait en 2015) ; absents = « Unable to resolve
-  exports from dll libcurl.4.dylib » et CCurlFile meurt au complet. Retirés d'OpenSSL 1.1
-  (thread-safe interne), d'où les shims.
-Lien : `-dynamiclib -lssl -lcrypto -lz -framework CoreFoundation
+## The final dylib (manual link, no libtool)
+Objects: `lib/.libs/libcurl_la-*.o` + `vauth/.libs/*.o` + `vtls/.libs/*.o` (the convenience
+sub-libraries — skip them and the Curl_auth_*/Curl_ssl_* symbols go missing) + **`stub.o`**:
+- `__isOSVersionAtLeast(maj,min,patch)` → compares against 5.1.1 (absent from iOS 5's libSystem;
+  it is what guards `connectx`: __builtin_available(iOS 9) = false → plain `connect()`).
+- `CRYPTO_set_id_callback` / `CRYPTO_set_locking_callback` → no-ops. **Critical**: Kodi's
+  DllLoader resolves them from libcurl (OpenSSL lived inside it in 2015); if they are missing
+  you get "Unable to resolve exports from dll libcurl.4.dylib" and CCurlFile dies completely.
+  They were removed in OpenSSL 1.1 (internally thread-safe), hence the shims.
+Link: `-dynamiclib -lssl -lcrypto -lz -framework CoreFoundation
 -Wl,-install_name,/Users/Shared/jenkins/workspace/IOS-ATV2-Helix/tools/depends/xbmc-depends/iphoneos4.2_armv7-target/lib/libcurl.4.dylib
 -Wl,-compatibility_version,7.0.0 -Wl,-current_version,7.0.0 -Wl,-U,_strncmp`
-(install name + compat = identité EXACTE de l'original). Signature : `ldid -S` (dans /tmp — ldid
-échoue dans ~/workspace). Vérifs avant emballage : exports ⊇ symboles indéfinis `_curl*` de Kodi.bin
-ET ⊇ la liste DllLoader (xbmc/filesystem/DllLibCurl.h/.cpp, branche Helix) ; indéfinis nouveaux
-audités un par un (tous POSIX/pthread anciens, sauf les deux pièges ci-dessus).
+(install name + compatibility version = the EXACT identity of the original).
+Signing: `ldid -S`. Pre-packaging checks: exports ⊇ Kodi.bin's undefined `_curl*` symbols
+AND ⊇ the DllLoader list (xbmc/filesystem/DllLibCurl.h/.cpp, Helix branch); new undefined
+symbols audited one by one (all old POSIX/pthread, except the two pitfalls above).
 
-## Empaillage
-`dpkg-deb -R` du .deb officiel → remplacer le dylib (501:501, 755) → control Version `14.2-ssl2`
-→ `dpkg-deb -Zgzip --build` (gzip seulement : le vieux dpkg iOS et le xz, prudence).
-Installation à distance : scp (le proxy `connect_proxy.py` a été patché pour les gros envois —
-tampon de sortie + select writable), puis **dpkg détaché** (`nohup sh -c 'dpkg -i ... > log 2>&1' &`)
-+ polling du statut : un dpkg de 143 Mo prend ~5 min sur l'A4 et une session SSH directe meurt
-au timeout de 60 s du proxy. Après install : `chown -R mobile:mobile /Applications/Kodi.app`.
-Lancement sans écran : `activator send org.xbmc.kodi-ios` ; JSON-RPC via tunnel `ssh -L 18080:127.0.0.1:8080`.
+## Packaging
+`dpkg-deb -R` on the official .deb → swap in the new dylib (501:501, 755) → set the control
+Version to `14.2-ssl2` → `dpkg-deb -Zgzip --build` (gzip only — old iOS dpkg and xz don't mix well).
+After installing: `chown -R mobile:mobile /Applications/Kodi.app`.
 
-## Limites connues
-- Le nouveau curl n'a pas RTMP (l'ancien oui, via librtmp) — Kodi garde son librtmp séparé pour ses propres flux ; usage de Jeremy (FTP/local/HTTPS) non touché.
-- La vérification de certificat utilise le bundle CA que Kodi fournit ; si un jour un site donne l'erreur 60, rafraîchir le cacert.pem de Kodi.
+## Known limits
+- The new curl has no RTMP (the old one did, via librtmp) — Kodi keeps its own separate librtmp for its own streams; the intended use (FTP / local / HTTPS) is unaffected.
+- Certificate verification uses the CA bundle that ships with Kodi; if a site ever returns error 60, refresh Kodi's cacert.pem.
